@@ -2,11 +2,12 @@
  * Probe Apple Silicon JIT write-protection availability (APRR/SPRR).
  *
  * On bare-metal Apple Silicon, pthread_jit_write_protect_np(1) makes MAP_JIT
- * pages non-writable (SPRR permission changes from writeable to executable).
- * In virtualized macOS (such as GitHub-hosted runners, "Apple M1 (Virtual)"),
- * the SPRR permission register reads 0 and JIT write protection is not
- * enforced, so a write while "protected" succeeds.  This explains why Unicorn
- * issue #2528 (a JIT permission-state bug) cannot manifest on such a runner.
+ * pages non-writable (the SPRR permission register changes and a write while
+ * protected faults).  In virtualized macOS (such as GitHub-hosted runners,
+ * "Apple M1 (Virtual)"), pthread_jit_write_protect_supported_np() returns 0,
+ * direct reads of the SPRR register (S3_6_c15_c1_5) trap with SIGILL, and JIT
+ * write protection is not enforced.  This explains why Unicorn issue #2528
+ * (a JIT permission-state bug) cannot manifest on such a runner.
  */
 #ifndef _DARWIN_C_SOURCE
 #define _DARWIN_C_SOURCE 1
@@ -43,19 +44,29 @@ static uint64_t read_sprr(void) {
     return v;
 }
 
+/* Returns 0 on success and stores SPRR in *out; otherwise returns signal no. */
+static int try_read_sprr(uint64_t *out) {
+    g_sig = 0;
+    if (sigsetjmp(g_jmp, 1) == 0) {
+        *out = read_sprr();
+        return 0;
+    }
+    return (int)g_sig;
+}
+
+static const char *signame(int sig) {
+    if (sig == SIGILL) return "SIGILL";
+    if (sig == SIGSEGV) return "SIGSEGV";
+    if (sig == SIGBUS) return "SIGBUS";
+    return "OTHER";
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
 
     int supported = pthread_jit_write_protect_supported_np();
     printf("pthread_jit_write_protect_supported_np=%d\n", supported);
-    printf("sprr_initial=0x%016llx\n", (unsigned long long)read_sprr());
-    pthread_jit_write_protect_np(1);
-    printf("sprr_after_write_protect_1=0x%016llx\n",
-           (unsigned long long)read_sprr());
-    pthread_jit_write_protect_np(0);
-    printf("sprr_after_write_protect_0=0x%016llx\n",
-           (unsigned long long)read_sprr());
 
     pid_t pid = fork();
     if (pid < 0) {
@@ -68,8 +79,28 @@ int main(void) {
         sa.sa_handler = handler;
         sigemptyset(&sa.sa_mask);
         sa.sa_flags = SA_NODEFER;
+        sigaction(SIGILL, &sa, NULL);
         sigaction(SIGBUS, &sa, NULL);
         sigaction(SIGSEGV, &sa, NULL);
+
+        uint64_t sprr = 0;
+        int rc = try_read_sprr(&sprr);
+        if (rc == 0) {
+            printf("sprr_initial=0x%016llx\n", (unsigned long long)sprr);
+        } else {
+            printf("sprr_read=signal %d (%s) (SPRR register inaccessible)\n",
+                   rc, signame(rc));
+        }
+
+        pthread_jit_write_protect_np(1);
+        rc = try_read_sprr(&sprr);
+        if (rc == 0) {
+            printf("sprr_after_write_protect_1=0x%016llx\n",
+                   (unsigned long long)sprr);
+        } else {
+            printf("sprr_after_write_protect_1=signal %d (%s)\n", rc, signame(rc));
+        }
+        pthread_jit_write_protect_np(0);
 
         void *p = mmap(NULL, 4096, PROT_READ | PROT_WRITE | PROT_EXEC,
                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_JIT, -1, 0);
@@ -79,8 +110,6 @@ int main(void) {
         }
         printf("map_jit=OK addr=%p\n", p);
         pthread_jit_write_protect_np(1);
-        printf("child_sprr_after_protect_1=0x%016llx\n",
-               (unsigned long long)read_sprr());
 
         volatile uint8_t *q = (volatile uint8_t *)p;
         g_sig = 0;
@@ -90,8 +119,7 @@ int main(void) {
             _exit(0);
         }
         printf("write_while_protected=FAULT signal=%d (%s)\n", (int)g_sig,
-               g_sig == SIGBUS ? "SIGBUS"
-                               : (g_sig == SIGSEGV ? "SIGSEGV" : "OTHER"));
+               signame((int)g_sig));
         _exit(10 + (int)g_sig);
     }
 
