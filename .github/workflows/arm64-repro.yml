@@ -82,7 +82,7 @@ jobs:
             echo "ctypes_libpath=$LIBPATH" | tee logs/2528/ctypes_shim.log
             if [ -n "$LIBPATH" ]; then
               LIBDIR="$(dirname "$LIBPATH")"
-              clang -shared -fPIC tests/uc_shim.c "$LIBPATH" -Wl,-rpath,"$LIBDIR" \
+              clang -dynamiclib -fPIC tests/uc_shim.c "$LIBPATH" -Wl,-rpath,"$LIBDIR" \
                 -o build/libucshim.dylib >> logs/2528/ctypes_shim.log 2>&1
               echo "compile_shim_rc=$?" | tee -a logs/2528/ctypes_shim.log
             fi
