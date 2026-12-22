@@ -22,6 +22,8 @@ mkdir -p logs/macos
   sysctl -n hw.model 2>&1 || true
   echo "=== kern.osproductversion ==="
   sysctl -n kern.osproductversion 2>&1 || true
+  echo "=== kern.hv_vmm_present ==="
+  sysctl -n kern.hv_vmm_present 2>&1 || true
   echo "=== clang ==="
   clang --version
   echo "=== python ==="

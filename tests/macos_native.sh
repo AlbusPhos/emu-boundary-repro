@@ -47,3 +47,15 @@ if [ -x build/lse_probe ]; then
 else
   echo "SKIP: lse_probe build failed" | tee logs/native/lse_run.stdout
 fi
+
+echo "=== build jit_probe (clang) ===" | tee -a logs/native/build.log
+clang -O0 -Wall -Wextra -o build/jit_probe tests/macos_jit_probe.c > logs/native/jit_build.log 2>&1
+jit_build_rc=$?
+echo "jit_build_rc=$jit_build_rc" | tee -a logs/native/build.log
+cat logs/native/jit_build.log | tee -a logs/native/build.log
+if [ -x build/jit_probe ]; then
+  python3 tests/run_with_timeout.py 30 logs/native/jit_run --label macos-jit-probe -- \
+    ./build/jit_probe
+else
+  echo "SKIP: jit_probe build failed" | tee logs/native/jit_run.stdout
+fi

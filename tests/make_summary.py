@@ -120,6 +120,14 @@ def collect(job: str, logs: Path) -> dict:
         "parsed": parse_lse(read(logs / "native" / "lse_run.stdout")),
         "disasm": read(logs / "native" / "lse_disasm.log"),
     }
+    data["jit_probe"] = {
+        "run": parse_run(logs / "native" / "jit_run"),
+        "lines": [
+            line.strip()
+            for line in read(logs / "native" / "jit_run.stdout").splitlines()
+            if line.strip()
+        ],
+    }
 
     if job == "linux-arm64":
         qemu_lse_prefix = logs / "qemu" / "lse_run"
@@ -220,6 +228,9 @@ def collect(job: str, logs: Path) -> dict:
             )
         )
     if job == "macos-arm64":
+        jit_lines = data["jit_probe"]["lines"]
+        if jit_lines:
+            conclusions.append("macOS JIT protection probe: " + " | ".join(jit_lines))
         i2528 = data["issue_2528"]
         for label, key in [
             ("brew", "brew_run"),
@@ -229,11 +240,21 @@ def collect(job: str, logs: Path) -> dict:
             ("ctypes-workaround", "ctypes_workaround_run"),
         ]:
             run = i2528[key]
-            if run["meta"]:
-                conclusions.append(
-                    f"#2528 {label}: rc={run['returncode']} signal={run['signal']} "
-                    f"EIP={'yes' if 'EIP =' in run['stdout'] else 'no'}"
-                )
+            if not run["meta"]:
+                continue
+            rc = run["returncode"]
+            sig = run["signal"]
+            eip = ""
+            for line in run["stdout"].splitlines():
+                if line.startswith("EIP ="):
+                    eip = line.strip()
+            if rc and str(rc).startswith("-"):
+                verdict = f"CRASH (reproduced) rc={rc} signal={sig}"
+            elif rc == "0":
+                verdict = f"NO CRASH (not reproduced) rc=0 {eip}".strip()
+            else:
+                verdict = f"exit rc={rc} {eip} (no crash)".strip()
+            conclusions.append(f"#2528 {label}: {verdict}")
     data["conclusions"] = conclusions
     return data
 
@@ -306,6 +327,14 @@ def render_md(data: dict) -> str:
         L.append("Disassembly of probe instructions:")
         L.append("```text")
         L.append(data["native_2462"]["disasm"].rstrip())
+        L.append("```")
+        L.append("")
+
+    if data["job"] == "macos-arm64" and data["jit_probe"]["lines"]:
+        L.append("## macOS JIT write-protection probe (APRR/SPRR)")
+        L.append("")
+        L.append("```text")
+        L.extend(data["jit_probe"]["lines"])
         L.append("```")
         L.append("")
 
